@@ -118,6 +118,84 @@ def save_analysis(frame, expected_hash=None):
         db.close()
 
 
+
+def save_sales_patch(changes, expected_signature):
+    """Update just sales cells in Neon, without fetching/uploading embedded photos.
+
+    changes: {existing_position_id: {sale_column: numeric_value}}
+    expected_signature: md5(value) returned by the latest read-only health check.
+    Strict optimistic concurrency: a changed analysis rejects the entire batch.
+    """
+    import math
+    if not is_external():
+        raise ValueError("Обновление отдельных цен поддерживается только в Neon.")
+    if not isinstance(expected_signature, str) or len(expected_signature) != 32:
+        raise ValueError("Нет подтверждённой версии Neon. Обновите страницу.")
+    if not isinstance(changes, dict) or not changes:
+        raise ValueError("Пустое обновление цен.")
+    cleaned = {}
+    for position, delta in changes.items():
+        if not isinstance(position, str) or not position or not isinstance(delta, dict) or not delta:
+            raise ValueError("Некорректный ID товара или изменение.")
+        if set(delta) - set(SALES):
+            raise ValueError("Разрешено изменять только цену и комиссию.")
+        safe = {}
+        for column, value in delta.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("Цена и комиссия должны быть числами.")
+            amount = float(value)
+            if not math.isfinite(amount) or amount < 0 or (column == 'Комиссия %' and amount > 100):
+                raise ValueError("Цена или комиссия выходит за допустимые пределы.")
+            safe[column] = amount
+        cleaned[position] = safe
+
+    db = state_connection(ensure_table=False)
+    try:
+        with db:
+            db.execute('SELECT pg_advisory_xact_lock(%s)', (190102026,))
+            current = db.execute(
+                "SELECT md5(value) FROM public.allegro_state WHERE key = %s FOR UPDATE",
+                ('analysis',),
+            ).fetchone()
+            if current is None or current[0] != expected_signature:
+                raise ValueError("Данные Neon изменились. Обновите страницу и повторите сохранение.")
+            # Reject unknown or duplicate IDs before changing anything.
+            matched = db.execute(
+                """SELECT count(*), count(DISTINCT item->>'_position_id')
+                   FROM public.allegro_state a,
+                     LATERAL jsonb_array_elements(a.value::jsonb) AS rows(item)
+                   WHERE a.key = %s AND rows.item->>'_position_id' = ANY(%s)""",
+                ('analysis', list(cleaned)),
+            ).fetchone()
+            if matched != (len(cleaned), len(cleaned)):
+                raise ValueError("ID товара не найден или неоднозначен. Ничего не сохранено.")
+            payload = json.dumps(cleaned, ensure_ascii=False, allow_nan=False)
+            result = db.execute(
+                """UPDATE public.allegro_state a
+                   SET value = (
+                       SELECT jsonb_agg(
+                           item || coalesce(%s::jsonb -> (item->>'_position_id'), '{}'::jsonb)
+                           ORDER BY ord
+                       )::text
+                       FROM jsonb_array_elements(a.value::jsonb)
+                           WITH ORDINALITY AS rows(item, ord)
+                   )
+                   WHERE a.key = %s AND md5(a.value) = %s
+                   RETURNING md5(value)""",
+                (payload, 'analysis', expected_signature),
+            ).fetchone()
+            if result is None:
+                raise ValueError("Конфликт версий Neon. Изменения не сохранены.")
+            prices = {canonical_id(k): v for k, v in (read_from(db, 'prices') or {}).items()}
+            for position, delta in cleaned.items():
+                previous = prices.get(position) or {}
+                prices[position] = {**previous, **delta}
+            write_to(db, 'prices', prices)
+            return result[0]
+    finally:
+        db.close()
+
+
 def restore_product_names():
     """Persist original Produkt/Wariant without changing identities or prices."""
     from komertia_details import original_record
