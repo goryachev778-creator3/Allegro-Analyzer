@@ -163,8 +163,8 @@ def save_sales_patch(changes, expected_signature):
             matched = db.execute(
                 """SELECT count(*), count(DISTINCT item->>'_position_id')
                    FROM public.allegro_state a,
-                     LATERAL jsonb_array_elements(a.value::jsonb) item
-                   WHERE a.key = %s AND item->>'_position_id' = ANY(%s)""",
+                     LATERAL jsonb_array_elements(a.value::jsonb) AS rows(item)
+                   WHERE a.key = %s AND rows.item->>'_position_id' = ANY(%s)""",
                 ('analysis', list(cleaned)),
             ).fetchone()
             if matched != (len(cleaned), len(cleaned)):
