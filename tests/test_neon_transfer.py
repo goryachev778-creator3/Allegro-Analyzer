@@ -7,7 +7,7 @@ def test_cache_requires_same_signature_and_valid_existing_frame():
     assert 'st.session_state.get("neon_snapshot_signature") == snapshot_signature' in text
     assert 'and st.session_state.get("analysis_expected_hash") is not None' in text
     assert 'if not has_cached:' in text
-    assert 'restored = load_analysis()' in text
+    assert 'restored = shared_analysis_snapshot(snapshot_signature, neon_connection_identity())' in text
     assert 'st.session_state["storage_ready"] = True' in text
 
 
