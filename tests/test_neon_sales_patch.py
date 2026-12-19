@@ -42,3 +42,50 @@ def test_editor_uses_narrow_patch_only_for_sales():
     assert "untouched = [col for col in working.columns if col not in SALES]" in source
     assert "save_sales_patch(patch, st.session_state.get(\"neon_snapshot_signature\"))" in source
     assert "elif replace_analysis(edited):" in source
+
+
+class _FakeCursor:
+    def __init__(self, value):
+        self.value = value
+    def fetchone(self):
+        return self.value
+
+
+class _FakeConnection:
+    def __init__(self):
+        self.queries = []
+        self.closed = False
+        self.committed = False
+    def __enter__(self):
+        return self
+    def __exit__(self, kind, value, trace):
+        self.committed = kind is None
+        return False
+    def close(self):
+        self.closed = True
+    def execute(self, query, params=()):
+        self.queries.append((query, params))
+        if 'SELECT md5(value)' in query:
+            return _FakeCursor(('a' * 32,))
+        if 'count(DISTINCT' in query:
+            return _FakeCursor((1, 1))
+        if 'RETURNING md5(value)' in query:
+            return _FakeCursor(('b' * 32,))
+        return _FakeCursor(None)
+
+
+def test_one_price_patch_does_not_transfer_images(monkeypatch):
+    fake = _FakeConnection()
+    writes = []
+    monkeypatch.setattr(storage, 'is_external', lambda: True)
+    monkeypatch.setattr(storage, 'state_connection', lambda ensure_table=False: fake)
+    monkeypatch.setattr(storage, 'read_from', lambda db, key: {})
+    monkeypatch.setattr(storage, 'write_to', lambda db, key, value: writes.append((key, value)))
+    result = storage.save_sales_patch({'id-one': {'Цена Allegro PLN': 99.95}}, 'a' * 32)
+    assert result == 'b' * 32
+    assert fake.committed and fake.closed
+    assert [key for key, _ in writes] == ['prices']
+    sql, parameters = next((q, p) for q, p in fake.queries if 'UPDATE public.allegro_state' in q)
+    assert 'jsonb_agg(' in sql and 'md5(a.value)' in sql
+    assert '99.95' in parameters[0] and 'Фото' not in parameters[0]
+    assert len(parameters[0]) < 200
