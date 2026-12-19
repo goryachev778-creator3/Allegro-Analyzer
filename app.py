@@ -30,6 +30,7 @@ from komertia import columns as komertia_columns, apply_costs
 import pandas as pd
 import streamlit as st
 from storage import load_analysis, save_analysis as _save_analysis, merge_import, profile_key, read, write, filter_stock, identify_rows, is_external, backup_excel, read_backup
+from storage import save_sales_patch, SALES
 from analyzer import INPUTS, NUMERIC, COLORS, calculate, export_excel, number, read_upload
 from profitability_style import profitability_style
 
@@ -936,7 +937,38 @@ with main_tab:
     # Never rewrite the large JSON analysis merely because Streamlit reruns.
     # Preserve unchanged photos, order, prices and IDs; write only actual edits.
     if submit_editor_changes and not edited.equals(working):
-        if replace_analysis(edited):
+        # The common price/fee-only case is patched in Neon server-side.
+        # Neither the large photo-rich analysis nor a full replacement JSON
+        # crosses the network. All other changes retain the guarded fallback.
+        patch = None
+        before_ids = working["_position_id"].astype(str).tolist()
+        after_ids = edited["_position_id"].astype(str).tolist()
+        if before_ids == after_ids and len(set(before_ids)) == len(before_ids) and set(working.columns) == set(edited.columns):
+            untouched = [col for col in working.columns if col not in SALES]
+            if all(working[col].reset_index(drop=True).equals(edited[col].reset_index(drop=True)) for col in untouched):
+                patch = {}
+                for idx, position in enumerate(before_ids):
+                    changes = {}
+                    for col in SALES:
+                        before = working.iloc[idx][col]
+                        after = edited.iloc[idx][col]
+                        if pd.isna(before) and pd.isna(after):
+                            continue
+                        if pd.isna(before) != pd.isna(after) or before != after:
+                            changes[col] = after
+                    if changes:
+                        patch[position] = changes
+        if patch:
+            try:
+                require_storage_ready()
+                save_sales_patch(patch, st.session_state.get("neon_snapshot_signature"))
+                st.session_state.pop("neon_snapshot_signature", None)
+                st.session_state.pop("analysis_expected_hash", None)
+                st.rerun()
+            except Exception:
+                save_indicator.error("Изменения не сохранены. Проверьте числа, связь Neon и повторите после обновления.")
+                edited = working.copy()
+        elif replace_analysis(edited):
             st.rerun()
         # Save failed: do not treat the unsaved editor frame as committed data.
         edited = working.copy()
