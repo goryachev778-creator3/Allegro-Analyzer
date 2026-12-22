@@ -15,13 +15,11 @@ Nowy punkt wejścia: `streamlit run commercial_portal.py`. Prywatne `app.py` i b
    [auth]
    redirect_uri = "https://YOUR-COMMERCIAL-APP.streamlit.app/oauth2callback"
    cookie_secret = "LONG_RANDOM_SECRET"
-
-   [auth.provider]
    client_id = "OIDC_CLIENT_ID"
    client_secret = "OIDC_CLIENT_SECRET"
    server_metadata_url = "https://OIDC_PROVIDER/.well-known/openid-configuration"
    ```
-   **Uwaga:** schemat konfiguracji `[auth.provider]` zależy od wybranego dostawcy. Zweryfikuj i dostosuj do dokumentacji Streamlit przed uruchomieniem; nie używaj przykładu bez sprawdzenia.
+   **Uwaga:** przykład używa domyślnego dostawcy OIDC, zgodnie ze Streamlit `st.login()`. Używając dostawcy nazwanego, konfiguruj `[auth.nazwa]` i wywołuj `st.login("nazwa")` (wymaga zmiany kodu).
 4. Uruchom `streamlit run commercial_portal.py` w **oddzielnym** środowisku. Nigdy nie wystawiaj klientom `app.py`.
 
 ## Gwarancje warstwy kodu
