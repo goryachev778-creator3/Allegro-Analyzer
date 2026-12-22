@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+
+from analyzer import INPUTS, NUMERIC
 
 MAX_DOCUMENT_BYTES = 2_000_000
 DOC_KEY = "default"
@@ -44,8 +47,25 @@ def commercial_database_url() -> str:
         old = old or st.secrets.get("ALLEGRO_DATABASE_URL")
     except (FileNotFoundError, KeyError, ImportError):
         pass
-    if old and value.strip() == str(old).strip():
-        raise CommercialStorageError("Коммерческая база должна быть отдельной от личной.")
+    if old:
+        # Distinct credentials/query parameters can still point to the SAME physical DB.
+        # Compare host/port/database, not passwords or raw URL equality.
+        try:
+            from psycopg.conninfo import conninfo_to_dict
+            commercial = conninfo_to_dict(value)
+            private = conninfo_to_dict(str(old))
+            def target(config):
+                return (
+                    (config.get("host") or "").lower().rstrip("."),
+                    str(config.get("port") or "5432"),
+                    str(config.get("dbname") or config.get("database") or ""),
+                )
+            if target(commercial) == target(private):
+                raise CommercialStorageError("Коммерческая база должна быть отдельной от личной.")
+        except CommercialStorageError:
+            raise
+        except Exception:
+            raise CommercialStorageError("Невозможно подтвердить разделение баз данных.") from None
     return value
 
 
@@ -102,10 +122,41 @@ def load_document(tenant_key: str):
         raise CommercialStorageError("Данные клиента не удалось загрузить.") from None
 
 
+def validate_customer_rows(rows):
+    """Reject malformed/oversized customer data BEFORE opening a connection.
+
+    Partial records from old snapshots are accepted, but unknown fields and
+    unsafe values are rejected. This is a server-side boundary, not just UI.
+    """
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 5000:
+        raise CommercialStorageError("Некорректная таблица товаров.")
+    allowed = set(INPUTS)
+    for record in rows:
+        if not isinstance(record, dict) or set(record) - allowed:
+            raise CommercialStorageError("Некорректные поля таблицы товаров.")
+        product = record.get("Товар")
+        if not isinstance(product, str) or not product.strip() or len(product) > 500:
+            raise CommercialStorageError("Некорректное название товара.")
+        sku = record.get("SKU", "")
+        if sku is not None and (not isinstance(sku, str) or len(sku) > 200):
+            raise CommercialStorageError("Некорректный SKU.")
+        for col in NUMERIC:
+            value = record.get(col, 0)
+            if value is None or value == "":
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise CommercialStorageError("Некорректная сумма или комиссия.")
+            amount = float(value)
+            if not math.isfinite(amount) or amount < 0 or amount > 1_000_000_000:
+                raise CommercialStorageError("Недопустимая сумма в таблице.")
+            if col in ("Комиссия %", "Пошлина %") and amount > 100:
+                raise CommercialStorageError("Процент выходит за допустимые пределы.")
+    return rows
+
+
 def save_document(tenant_key: str, rows: list[dict], expected_revision):
     """Optimistic CAS: first save requires None, subsequent writes exact revision."""
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 5000 or not all(isinstance(row, dict) for row in rows):
-        raise CommercialStorageError("Некорректная таблица товаров.")
+    validate_customer_rows(rows)
     payload = json.dumps(rows, ensure_ascii=False, allow_nan=False)
     if len(payload.encode("utf-8")) > MAX_DOCUMENT_BYTES:
         raise CommercialStorageError("Слишком большой объём данных.")
