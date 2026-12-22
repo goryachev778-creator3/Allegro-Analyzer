@@ -94,7 +94,16 @@ def test_reject_invalid_records_and_version_before_connect(monkeypatch):
 def test_portal_does_not_import_private_database():
     src = (Path(__file__).resolve().parents[1] / "commercial_portal.py").read_text(encoding="utf-8")
     ast.parse(src)
-    for forbidden in ("from storage import", "import storage", "ALLEGRO_DATABASE_URL", "APIFY_TOKEN", "load_analysis(", "save_analysis("):
+    tree = ast.parse(src)
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.add(node.module)
+    assert "storage" not in imported
+    assert "app" not in imported
+    for forbidden in ("ALLEGRO_DATABASE_URL", "APIFY_TOKEN", "load_analysis(", "save_analysis("):
         assert forbidden not in src
     assert "if not st.user.is_logged_in:" in src
     assert 'if st.session_state.get("commercial_tenant") != tenant_key:' in src
