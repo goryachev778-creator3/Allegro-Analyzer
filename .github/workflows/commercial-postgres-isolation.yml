@@ -3,9 +3,11 @@ on:
   pull_request:
     paths:
       - "commercial_storage.py"
+      - "commercial_preflight.py"
       - "commercial_portal.py"
       - "migrations/20261222_commercial_tenants.sql"
       - "tests/test_commercial_postgres_live.py"
+      - "tests/test_commercial_preflight.py"
       - ".github/workflows/commercial-postgres-isolation.yml"
   workflow_dispatch:
 
