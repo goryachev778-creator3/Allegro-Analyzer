@@ -47,3 +47,40 @@ Staging Neon and identity providers may have free plans and paid limits; do not 
 4. Only then enable automated Allegro price matching with per-account usage caps.
 
 The staging checklist is operational guidance: existing GitHub tests **do not** prove the hosted OIDC redirect and cloud database environment work.
+
+## Neon role created through SQL (console does not show it)
+
+In the separate staging Neon project `allegro-saas-test`, the application role
+`allegro_saas_app` has been created via SQL, verified without SUPERUSER,
+BYPASSRLS, CREATEROLE, CREATEDB or REPLICATION, and granted access only to the
+commercial document table. The role was enabled for LOGIN but **has no password
+until explicitly configured locally**. Console UI may list only console-created
+roles; **never create another app role through Add role** because it can grant
+unexpected management privileges.
+
+The repository includes `commercial_role_bootstrap.py` to avoid typing a
+password into Neon's saved SQL Editor and to avoid requiring `psql` on macOS.
+This tool is **not remotely executed** and does **not** make a deployment.
+It requires the administrator's separate staging connection URL, entered into
+an invisible local terminal prompt (no URL in GitHub or shell history).
+
+On a trusted local machine with Python and the project requirements installed:
+
+```bash
+python commercial_role_bootstrap.py
+python commercial_role_bootstrap.py --apply
+```
+
+The first command is read-only. The second explicitly generates a random new
+role password, performs `ALTER ROLE` against **only** the identified staging
+Neon database, and tests logging in as the restricted role with the read-only
+preflight. The role's password is displayed once **locally**, only after a
+successful test. Save it in a password manager; do not screenshot or post it.
+The script does not use or save any personal Neon credentials or personal data.
+If target checks or credentials fail, stop, do not relax security checks.
+
+After obtaining restricted app credentials, set the private deployment
+`COMMERCIAL_DATABASE_URL`, run `python commercial_preflight.py`, then opt in
+to the dummy-only test `COMMERCIAL_STAGING_SMOKE=YES python commercial_staging_smoke.py`.
+Finally configure hosted OIDC and manually verify two *real* client sessions
+before public launch. None of these live steps have been completed by CI.
