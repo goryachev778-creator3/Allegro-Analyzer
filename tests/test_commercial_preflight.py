@@ -23,7 +23,8 @@ class FakeDB:
         return FakeCursor(self.checks)
 
 
-OK = (False, False, False, False, True, True, False, True, True, True, True, True)
+# Role admin flags, replication, RLS, owner, schema privileges, table privileges, policies.
+OK = (False, False, False, False, False, True, True, False, True, False, True, True, True, True, 1, 1)
 
 
 def test_staging_readiness_with_restricted_role():
@@ -39,7 +40,7 @@ def test_staging_readiness_with_restricted_role():
     assert not any("CREATE TABLE" in query or "INSERT INTO" in query for query in db.statements)
 
 
-@pytest.mark.parametrize("position", [0, 1, 2, 3, 6])
+@pytest.mark.parametrize("position", [0, 1, 2, 3, 4, 7, 9])
 def test_preflight_rejects_admin_and_table_owner(position):
     flags = list(OK)
     flags[position] = True
@@ -47,7 +48,7 @@ def test_preflight_rejects_admin_and_table_owner(position):
         preflight.check_staging_database(lambda: FakeDB(tuple(flags)))
 
 
-@pytest.mark.parametrize("position", [4, 5])
+@pytest.mark.parametrize("position", [5, 6])
 def test_preflight_rejects_missing_rls(position):
     flags = list(OK)
     flags[position] = False
@@ -55,11 +56,19 @@ def test_preflight_rejects_missing_rls(position):
         preflight.check_staging_database(lambda: FakeDB(tuple(flags)))
 
 
-@pytest.mark.parametrize("position", [7, 8, 9, 10, 11])
+@pytest.mark.parametrize("position", [8, 10, 11, 12, 13])
 def test_preflight_rejects_missing_privileges(position):
     flags = list(OK)
     flags[position] = False
     with pytest.raises(preflight.PreflightError, match="Недостаточно"):
+        preflight.check_staging_database(lambda: FakeDB(tuple(flags)))
+
+
+@pytest.mark.parametrize("position,value", [(14, 0), (14, 2), (15, 0)])
+def test_preflight_rejects_missing_or_extra_policies(position, value):
+    flags = list(OK)
+    flags[position] = value
+    with pytest.raises(preflight.PreflightError, match="Политика изоляции"):
         preflight.check_staging_database(lambda: FakeDB(tuple(flags)))
 
 
