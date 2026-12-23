@@ -4,9 +4,11 @@ on:
     paths:
       - commercial_portal.py
       - commercial_storage.py
+      - commercial_preflight.py
       - migrations/20261222_commercial_tenants.sql
       - tests/test_commercial_isolation.py
       - tests/test_commercial_validation.py
+      - tests/test_commercial_preflight.py
       - .github/workflows/commercial-security.yml
   workflow_dispatch:
 permissions:
@@ -23,4 +25,4 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python -m compileall -q commercial_storage.py commercial_portal.py
-      - run: python -m pytest -q tests/test_commercial_isolation.py tests/test_commercial_validation.py tests/test_customer_app.py
+      - run: python -m pytest -q tests/test_commercial_isolation.py tests/test_commercial_validation.py tests/test_commercial_preflight.py tests/test_customer_app.py

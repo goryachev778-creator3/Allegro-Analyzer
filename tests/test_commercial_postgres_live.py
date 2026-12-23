@@ -109,3 +109,18 @@ def test_admin_role_must_not_be_used_for_customer_access(app_storage, ci_postgre
     with psycopg.connect(admin_dsn) as db:
         with pytest.raises(store.CommercialStorageError):
             store._scoped(db, "a" * 64)
+
+
+def test_staging_preflight_on_real_restricted_postgres(app_storage):
+    """Read-only preflight accepts the actual CI app role and its forced RLS."""
+    from commercial_preflight import check_staging_database
+    result = check_staging_database(app_storage._open_connection)
+    assert result["restricted_role"] == "OK"
+    assert result["tenant_rls"] == "OK"
+
+
+def test_staging_preflight_rejects_admin_role(ci_postgres):
+    """Admin credentials must never be accepted for the customer application."""
+    from commercial_preflight import PreflightError, check_staging_database
+    with pytest.raises(PreflightError, match="избыточные права"):
+        check_staging_database(lambda: psycopg.connect(os.environ["CI_EPHEMERAL_POSTGRES_DSN"]))
