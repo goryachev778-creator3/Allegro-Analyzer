@@ -15,8 +15,17 @@ st.set_page_config(page_title="Allegro Analyzer — konto sprzedawcy", page_icon
 st.title("Allegro Analyzer")
 st.caption("Prywatna analiza opłacalności sprzedaży na Allegro.")
 
+def clear_commercial_session():
+    # Clear all commercial data and widget state, including inputs added in
+    # future releases. Never reuse an earlier browser account's upload/editor.
+    for key in list(st.session_state.keys()):
+        if isinstance(key, str) and key.startswith("commercial_"):
+            del st.session_state[key]
+
+
 # No unauthenticated DB or user data operations.
 if not st.user.is_logged_in:
+    clear_commercial_session()
     st.info("Zaloguj się, aby otworzyć swój prywatny katalog.")
     if st.button("Zaloguj się", type="primary"):
         st.login()
@@ -25,6 +34,7 @@ if not st.user.is_logged_in:
 try:
     tenant_key = tenant_from_claims(st.user)
 except CommercialStorageError:
+    clear_commercial_session()
     st.error("Brak potwierdzonej tożsamości. Zaloguj się ponownie.")
     if st.button("Wyloguj"):
         st.logout()
@@ -32,18 +42,18 @@ except CommercialStorageError:
 
 if st.session_state.get("commercial_tenant") != tenant_key:
     # Never carry a previous user's browser-session data into another account.
-    for key in ("commercial_frame", "commercial_revision", "commercial_editor", "commercial_upload_hash"):
-        st.session_state.pop(key, None)
+    clear_commercial_session()
     st.session_state["commercial_tenant"] = tenant_key
+    st.session_state["commercial_editor_epoch"] = 0
 
 with st.sidebar:
     st.write("Konto zalogowane")
     if st.button("Wyloguj"):
-        for key in ("commercial_frame", "commercial_revision", "commercial_editor", "commercial_upload_hash"):
-            st.session_state.pop(key, None)
+        clear_commercial_session()
         st.logout()
-    margin = st.number_input("Minimalna marża (%)", min_value=0, max_value=100, value=20)
-    landed = st.checkbox("Koszt zakupu zawiera już transport i cło", value=False)
+        st.stop()
+    margin = st.number_input("Minimalna marża (%)", min_value=0, max_value=100, value=20, key=f"commercial_margin_{tenant_key}")
+    landed = st.checkbox("Koszt zakupu zawiera już transport i cło", value=False, key=f"commercial_landed_{tenant_key}")
 
 if "commercial_frame" not in st.session_state:
     try:
@@ -64,7 +74,7 @@ st.download_button(
     file_name="allegro_sprzedaz_szablon.csv", mime="text/csv",
 )
 
-uploaded = st.file_uploader("Wczytaj własny plik CSV lub XLSX", type=["csv", "xlsx"])
+uploaded = st.file_uploader("Wczytaj własny plik CSV lub XLSX", type=["csv", "xlsx"], key=f"commercial_upload_{tenant_key}")
 if uploaded is not None:
     data = uploaded.getvalue()
     if len(data) > 5 * 1024 * 1024:
@@ -87,7 +97,7 @@ if uploaded is not None:
             calculate(frame, landed_purchase=landed)
             st.session_state["commercial_frame"] = frame
             st.session_state["commercial_upload_hash"] = digest
-            st.session_state.pop("commercial_editor", None)
+            st.session_state["commercial_editor_epoch"] = st.session_state.get("commercial_editor_epoch", 0) + 1
         except (ValueError, KeyError) as exc:
             st.error("Błąd importu: " + str(exc))
             st.stop()
@@ -97,10 +107,11 @@ if frame.empty:
     st.info("Zaimportuj produkty, aby rozpocząć analizę.")
     st.stop()
 
-with st.form("commercial_editor_form"):
+editor_epoch = st.session_state.get("commercial_editor_epoch", 0)
+with st.form(f"commercial_editor_form_{tenant_key}_{editor_epoch}"):
     edited = st.data_editor(
         frame, hide_index=True, num_rows="fixed", width="stretch",
-        disabled=["Товар", "SKU"], key="commercial_editor",
+        disabled=["Товар", "SKU"], key=f"commercial_editor_{tenant_key}_{editor_epoch}",
     )
     save_clicked = st.form_submit_button("Zapisz produkty i przelicz", type="primary")
 

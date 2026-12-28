@@ -48,39 +48,38 @@ Staging Neon and identity providers may have free plans and paid limits; do not 
 
 The staging checklist is operational guidance: existing GitHub tests **do not** prove the hosted OIDC redirect and cloud database environment work.
 
-## Neon role created through SQL (console does not show it)
+## Restricted staging credential — current workflow
 
-In the separate staging Neon project `allegro-saas-test`, the application role
-`allegro_saas_app` has been created via SQL, verified without SUPERUSER,
-BYPASSRLS, CREATEROLE, CREATEDB or REPLICATION, and granted access only to the
-commercial document table. The role was enabled for LOGIN but **has no password
-until explicitly configured locally**. Console UI may list only console-created
-roles; **never create another app role through Add role** because it can grant
-unexpected management privileges.
+The old `commercial_role_bootstrap.py --apply` command is deliberately retired.
+Never send a permanent password through SQL `ALTER ROLE ... PASSWORD` or print
+it in Terminal. Password rotation must use the Neon Console/API for **only**
+the existing restricted application role, not the database owner. Do not add a
+second managed role with wider privileges. The administrator credential stays
+on the private local machine.
 
-The repository includes `commercial_role_bootstrap.py` to avoid typing a
-password into Neon's saved SQL Editor and to avoid requiring `psql` on macOS.
-This tool is **not remotely executed** and does **not** make a deployment.
-It requires the administrator's separate staging connection URL, entered into
-an invisible local terminal prompt (no URL in GitHub or shell history).
+For the existing separate staging project, complete the reviewed Stage 4 local
+workflow: verify the exact staging host, use the new Neon-generated password,
+store it privately, and test the limited role with rollback-only dummy data.
+Do not declare readiness unless the local result confirms success. No
+administrator credentials, personal data or permanent passwords in GitHub.
 
-On a trusted local machine with Python and the project requirements installed:
+Set these in the new deployment's private configuration, not the owner app:
 
-```bash
-python commercial_role_bootstrap.py
-python commercial_role_bootstrap.py --apply
-```
+- `COMMERCIAL_EXPECTED_HOST`: the exact approved staging Neon hostname.
+- `COMMERCIAL_DATABASE_URL`: the restricted `allegro_saas_app` role on
+  `allegro_saas` at that same host, with `sslmode=verify-full` and
+  `channel_binding=require`. The client defaults to the system public CA store
+  using `sslrootcert=system`; use a trusted CA file only when required by the
+  environment. Do not downgrade TLS or bypass certificate verification.
+- No inherited libpq `PG*` connection settings or private owner database URL.
 
-The first command is read-only. The second explicitly generates a random new
-role password, performs `ALTER ROLE` against **only** the identified staging
-Neon database, and tests logging in as the restricted role with the read-only
-preflight. The role's password is displayed once **locally**, only after a
-successful test. Save it in a password manager; do not screenshot or post it.
-The script does not use or save any personal Neon credentials or personal data.
-If target checks or credentials fail, stop, do not relax security checks.
+Run `python commercial_preflight.py` in the intended environment. Both
+preflight and each tenant transaction now verify all restricted role flags,
+absence of role memberships, forced RLS, table grants and the exact tenant
+policy before accessing the catalog. Unknown host, role, database or policy is
+a deployment blocker. CI uses its disposable loopback database, not Neon.
 
-After obtaining restricted app credentials, set the private deployment
-`COMMERCIAL_DATABASE_URL`, run `python commercial_preflight.py`, then opt in
-to the dummy-only test `COMMERCIAL_STAGING_SMOKE=YES python commercial_staging_smoke.py`.
-Finally configure hosted OIDC and manually verify two *real* client sessions
-before public launch. None of these live steps have been completed by CI.
+Then configure hosted OIDC and manually verify two real client sessions.
+The Stage 3 dummy tenant contexts do not substitute for two real logged-in
+accounts. Do not publish, invite customers or activate billing before the
+acceptance checklist passes.

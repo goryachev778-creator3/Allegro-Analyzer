@@ -122,5 +122,18 @@ def test_staging_preflight_on_real_restricted_postgres(app_storage):
 def test_staging_preflight_rejects_admin_role(ci_postgres):
     """Admin credentials must never be accepted for the customer application."""
     from commercial_preflight import PreflightError, check_staging_database
-    with pytest.raises(PreflightError, match="избыточные права"):
+    with pytest.raises(PreflightError, match="uprawnienia roli"):
         check_staging_database(lambda: psycopg.connect(os.environ["CI_EPHEMERAL_POSTGRES_DSN"]))
+
+
+def test_runtime_rejects_weakened_policy_in_disposable_transaction(ci_postgres):
+    # This fixture is loopback-only; roll back altered policy regardless of result.
+    admin_dsn = os.environ["CI_EPHEMERAL_POSTGRES_DSN"]
+    with psycopg.connect(admin_dsn) as db:
+        try:
+            db.execute("ALTER POLICY commercial_documents_tenant_policy ON public.commercial_customer_documents USING (true)")
+            db.execute("SET LOCAL ROLE commercial_test_app")
+            with pytest.raises(store.CommercialStorageError, match="polityka izolacji"):
+                store._scoped(db, "a" * 64)
+        finally:
+            db.rollback()
