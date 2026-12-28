@@ -23,11 +23,22 @@ class Cursor:
     def fetchone(self):
         return self.value
 
+    def fetchall(self):
+        return self.value
+
+
+PERMISSION_OK = (False, False, False, False, False, True, 0,
+                 True, True, False, True, False,
+                 True, True, True, True, False, False, False)
+EXPR = "(tenant_key = NULLIF(current_setting('app.commercial_tenant'::text, true), ''::text))"
+POLICY_OK = [("commercial_documents_tenant_policy", "PERMISSIVE", "ALL",
+              ["public"], EXPR, EXPR)]
+
 
 class FakeDB:
-    def __init__(self, role=(False, False), policy=(True, True)):
+    def __init__(self, role=PERMISSION_OK, policy=None):
         self.role = role
-        self.policy = policy
+        self.policy = POLICY_OK if policy is None else policy
         self.statements = []
         self.saved = False
         self.closed = False
@@ -44,7 +55,7 @@ class FakeDB:
         self.statements.append((query, args))
         if "FROM pg_roles" in query:
             return Cursor(self.role)
-        if "FROM pg_class" in query:
+        if "FROM pg_policies" in query:
             return Cursor(self.policy)
         if "RETURNING revision" in query:
             return Cursor((1,))
@@ -53,13 +64,32 @@ class FakeDB:
         return Cursor(None)
 
 
+@pytest.mark.parametrize("position", range(len(PERMISSION_OK)))
+def test_scoping_rejects_all_permission_drift(position):
+    flags = list(PERMISSION_OK)
+    flags[position] = 1 if position == 6 else not flags[position]
+    db = FakeDB(tuple(flags))
+    with pytest.raises(store.CommercialStorageError):
+        store._scoped(db, "a" * 64)
+    assert not any("set_config(" in s for s, _ in db.statements)
+
+
+@pytest.mark.parametrize("policy", [
+    [], POLICY_OK + POLICY_OK,
+    [("commercial_documents_tenant_policy", "PERMISSIVE", "ALL", ["public"], EXPR + " OR true", EXPR)],
+    [("commercial_documents_tenant_policy", "PERMISSIVE", "ALL", ["public"], EXPR, "true")],
+    [("commercial_documents_tenant_policy", "RESTRICTIVE", "ALL", ["public"], EXPR, EXPR)],
+    [("commercial_documents_tenant_policy", "PERMISSIVE", "SELECT", ["public"], EXPR, EXPR)],
+])
+def test_scoping_rejects_policy_drift(policy):
+    db = FakeDB(policy=policy)
+    with pytest.raises(store.CommercialStorageError):
+        store._scoped(db, "a" * 64)
+    assert not any("set_config(" in s for s, _ in db.statements)
+
+
 def test_scoping_requires_non_bypass_role_and_forced_policy():
     key = "a" * 64
-    for role, policy in [((True, False), (True, True)), ((False, True), (True, True)), ((False, False), (True, False))]:
-        db = FakeDB(role, policy)
-        with pytest.raises(store.CommercialStorageError):
-            store._scoped(db, key)
-        assert not any("set_config(" in s for s, _ in db.statements)
     db = FakeDB()
     store._scoped(db, key)
     assert db.statements[-1][1] == (key,)
@@ -116,3 +146,19 @@ def test_rls_migration_fail_closed():
     assert "WITH CHECK" in src
     assert "tenant_key" in src
     assert "app.commercial_tenant" in src
+
+
+def test_session_reset_clears_previous_upload_editor_and_data():
+    from types import SimpleNamespace
+    source = (Path(__file__).resolve().parents[1] / 'commercial_portal.py').read_text(encoding='utf-8')
+    fn = next(node for node in ast.parse(source).body
+              if isinstance(node, ast.FunctionDef) and node.name == 'clear_commercial_session')
+    state = {'commercial_frame': ['old'], 'commercial_upload_old': 'file',
+             'commercial_editor_old_0': {'row': 'old'}, 'commercial_future': True,
+             'unrelated': 'keep'}
+    namespace = {'st': SimpleNamespace(session_state=state)}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), '<session-test>', 'exec'), namespace)
+    namespace['clear_commercial_session']()
+    assert state == {'unrelated': 'keep'}
+    assert 'key=f"commercial_upload_{tenant_key}"' in source
+    assert 'key=f"commercial_editor_{tenant_key}_{editor_epoch}"' in source
