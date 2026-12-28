@@ -10,7 +10,8 @@ Nowy punkt wejścia: `streamlit run commercial_portal.py`. Prywatne `app.py` i b
 2. Stwórz osobną rolę aplikacyjną: bez `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` i bez uprawnień właściciela tabeli. Nadaj tylko `USAGE` schematu oraz `SELECT, INSERT, UPDATE, DELETE` dla `public.commercial_customer_documents`.
 3. Skonfiguruj dostawcę OpenID Connect (OIDC) i przekierowanie z domeny nowej aplikacji. Streamlit 1.55 obsługuje `st.login()`, `st.user`, `st.logout()`. Sekrety trzymaj **wyłącznie** w konfiguracji nowego wdrożenia (nie w GitHub):
    ```toml
-   COMMERCIAL_DATABASE_URL = "postgresql://APP_USER:APP_PASSWORD@COMMERCIAL_HOST/COMMERCIAL_DB?sslmode=verify-full"
+   COMMERCIAL_EXPECTED_HOST = "EXACT_APPROVED_NEON_HOST"
+   COMMERCIAL_DATABASE_URL = "postgresql://allegro_saas_app:APP_PASSWORD@EXACT_APPROVED_NEON_HOST/allegro_saas?sslmode=verify-full&channel_binding=require"
 
    [auth]
    redirect_uri = "https://YOUR-COMMERCIAL-APP.streamlit.app/oauth2callback"
@@ -19,6 +20,8 @@ Nowy punkt wejścia: `streamlit run commercial_portal.py`. Prywatne `app.py` i b
    client_secret = "OIDC_CLIENT_SECRET"
    server_metadata_url = "https://OIDC_PROVIDER/.well-known/openid-configuration"
    ```
+   Nigdy nie używaj konta administratora, prywatnego projektu ani ustawień PG* mogących zmienić cel połączenia. Wymagany jest dokładny zatwierdzony host, weryfikacja TLS oraz dostęp ograniczonej roli.
+
    **Uwaga:** przykład używa domyślnego dostawcy OIDC, zgodnie ze Streamlit `st.login()`. Używając dostawcy nazwanego, konfiguruj `[auth.nazwa]` i wywołuj `st.login("nazwa")` (wymaga zmiany kodu).
 4. Uruchom `streamlit run commercial_portal.py` w **oddzielnym** środowisku. Nigdy nie wystawiaj klientom `app.py`.
 
