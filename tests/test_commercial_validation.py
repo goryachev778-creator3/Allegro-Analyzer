@@ -53,3 +53,44 @@ def test_separate_database_is_allowed(monkeypatch):
     commercial = "postgresql://client:secret@other-endpoint.neon.tech/commercial?sslmode=verify-full"
     monkeypatch.setenv("COMMERCIAL_DATABASE_URL", commercial)
     assert store.commercial_database_url() == commercial
+
+HOST = "ep-example.eu-central-1.aws.neon.tech"
+DSN = f"postgresql://allegro_saas_app:dummy@{HOST}/allegro_saas?sslmode=verify-full&channel_binding=require"
+
+
+def test_deployment_requires_exact_neon_host_and_strict_tls(monkeypatch):
+    for name in list(__import__("os").environ):
+        if name.startswith("PG"):
+            monkeypatch.delenv(name)
+    settings = store.deployment_connection_settings(DSN, HOST)
+    assert settings["host"] == HOST
+    assert settings["user"] == "allegro_saas_app"
+    assert settings["sslmode"] == "verify-full"
+    assert settings["channel_binding"] == "require"
+    assert settings["sslrootcert"] == "system"
+
+
+@pytest.mark.parametrize("change", [
+    lambda x: x.replace(HOST, "ep-other.eu-central-1.aws.neon.tech"),
+    lambda x: x.replace("allegro_saas_app", "neondb_owner"),
+    lambda x: x.replace("/allegro_saas?", "/personal?"),
+    lambda x: x.replace("verify-full", "require"),
+    lambda x: x.replace("channel_binding=require", "channel_binding=disable"),
+    lambda x: x + "&hostaddr=127.0.0.1",
+    lambda x: x + "&options=-c%20role%3Dadmin",
+    lambda x: x + "&service=other",
+])
+def test_deployment_rejects_wrong_target_or_connection_override(change):
+    with pytest.raises(store.CommercialStorageError):
+        store.deployment_connection_settings(change(DSN), HOST)
+
+
+def test_deployment_rejects_inherited_libpq_routing(monkeypatch):
+    monkeypatch.setenv("PGHOSTADDR", "127.0.0.1")
+    with pytest.raises(store.CommercialStorageError):
+        store.deployment_connection_settings(DSN, HOST)
+
+
+def test_deployment_has_no_unpinned_fallback():
+    with pytest.raises(store.CommercialStorageError):
+        store.deployment_connection_settings(DSN, None)
