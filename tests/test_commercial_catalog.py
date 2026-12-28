@@ -177,3 +177,145 @@ def test_portal_logged_out_and_account_switch(monkeypatch):
     monkeypatch.setattr(st, "user", Claims())
     app.run()
     assert not app.exception and "commercial_frame" not in app.session_state
+
+
+def test_portable_backup_roundtrip_preserves_order_values_and_text():
+    import json
+    from commercial_catalog import export_catalog_backup, demo_catalog, BACKUP_FIELDS
+    frame = pd.concat([example("=1+1", "00001"), demo_catalog(), example("Żółć", "00001")],
+                      ignore_index=True)
+    data = export_catalog_backup(frame)
+    payload = json.loads(data)
+    assert set(payload) == {"format", "version", "products"}
+    assert set(payload["products"][0]) == set(BACKUP_FIELDS.values())
+    assert payload["products"][0]["sku"] == "00001"
+    assert payload["products"][0]["product_name"] == "=1+1"
+    assert len(set(BACKUP_FIELDS.values())) == len(INPUTS)
+    pd.testing.assert_frame_equal(import_catalog(data, "backup.json"), frame)
+    # A backup does not add rows to storage or include credentials/tenant metadata.
+    assert "tenant_key" not in payload and "revision" not in payload
+
+
+@pytest.mark.parametrize("kind", [
+    "version", "boolean_version", "format", "extra_root", "extra_product", "missing_product_field",
+    "boolean_number", "string_number", "negative", "huge_int", "infinity", "nested_name",
+    "numeric_sku", "empty_products", "duplicate_key", "too_many_products", "malformed",
+])
+def test_bad_backup_rejected(kind):
+    import json
+    from commercial_catalog import export_catalog_backup
+    payload = json.loads(export_catalog_backup(example()))
+    item = payload["products"][0]
+    if kind == "version":
+        payload["version"] = 2
+    elif kind == "boolean_version":
+        payload["version"] = True
+    elif kind == "format":
+        payload["format"] = "other"
+    elif kind == "extra_root":
+        payload["tenant_key"] = "not-allowed"
+    elif kind == "extra_product":
+        item["tenant_key"] = "not-allowed"
+    elif kind == "missing_product_field":
+        del item["sku"]
+    elif kind == "boolean_number":
+        item["purchase_pln"] = True
+    elif kind == "string_number":
+        item["purchase_pln"] = "10"
+    elif kind == "negative":
+        item["purchase_pln"] = -1
+    elif kind == "huge_int":
+        item["purchase_pln"] = 10 ** 400
+    elif kind == "infinity":
+        item["purchase_pln"] = float("inf")
+    elif kind == "nested_name":
+        item["product_name"] = {"x": "y"}
+    elif kind == "numeric_sku":
+        item["sku"] = 1
+    elif kind == "empty_products":
+        payload["products"] = []
+    elif kind == "too_many_products":
+        payload["products"] = [item] * (MAX_ROWS + 1)
+    data = json.dumps(payload).encode()
+    if kind == "duplicate_key":
+        data = data.replace(b'"version": 1', b'"version": 1, "version": 1')
+    elif kind == "malformed":
+        data = b'{' + b'[' * 5000
+    with pytest.raises(CatalogError):
+        import_catalog(data, "backup.json")
+
+
+def test_portal_clear_reload_and_demo_use_only_verified_account(monkeypatch):
+    """AppTest with a local fake store; test user actions including rerun."""
+    from copy import deepcopy
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    import commercial_storage as storage
+
+    class Claims(dict):
+        @property
+        def is_logged_in(self):
+            return bool(self)
+
+    alice = Claims(iss="https://example.test", sub="clear-alice")
+    bob = Claims(iss="https://example.test", sub="clear-bob")
+    a = storage.tenant_from_claims(alice)
+    b = storage.tenant_from_claims(bob)
+    documents = {a: (example("Alice saved").to_dict(orient="records"), 1),
+                 b: (example("Bob saved").to_dict(orient="records"), 7)}
+    clear_calls = []
+    save_calls = []
+    def load(tenant):
+        return deepcopy(documents.get(tenant, (None, None)))
+    def clear(tenant, revision):
+        clear_calls.append((tenant, revision))
+        rows, latest = documents[tenant]
+        if latest != revision:
+            raise storage.CommercialStorageError("conflict")
+        documents[tenant] = ([], latest + 1)
+        return latest + 1
+    def save(tenant, rows, revision):
+        save_calls.append((tenant, revision))
+        assert documents[tenant][1] == revision
+        documents[tenant] = (deepcopy(rows), revision + 1)
+        return revision + 1
+    monkeypatch.setattr(storage, "load_document", load)
+    monkeypatch.setattr(storage, "clear_document", clear)
+    monkeypatch.setattr(storage, "save_document", save)
+    monkeypatch.setattr(st, "user", alice)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "commercial_portal.py"), default_timeout=15)
+    app.run()
+    assert not app.exception
+    def key(prefix):
+        return f"commercial_{prefix}_{a}_{app.session_state['commercial_widget_epoch']}"
+    assert app.button(key=key("clear")).proto.disabled
+    app.checkbox(key=key("clear_confirm")).check().run()
+    assert not app.button(key=key("clear")).proto.disabled
+    # Another session changes the catalog before confirmation is submitted.
+    documents[a] = (example("Alice v2").to_dict(orient="records"), 2)
+    app.button(key=key("clear")).click().run()
+    assert not app.exception and clear_calls == [(a, 1)]
+    assert documents[a][0][0]["Товар"] == "Alice v2"
+    assert app.error
+    # Reload and explicit reconfirmation use revision 2, not the stale revision.
+    app.checkbox(key=key("reload_confirm")).check().run()
+    app.button(key=key("reload")).click().run()
+    assert not app.exception and app.session_state["commercial_revision"] == 2
+    assert app.button(key=key("clear")).proto.disabled
+    app.checkbox(key=key("clear_confirm")).check().run()
+    app.button(key=key("clear")).click().run()
+    assert not app.exception and documents[a] == ([], 3)
+    assert app.session_state["commercial_frame"].empty
+    assert documents[b][1] == 7 and documents[b][0][0]["Товар"] == "Bob saved"
+    # Synthetic demo is staged only: it is not saved until explicit submit.
+    app.button(key=key("demo")).click().run()
+    assert not app.exception and len(app.session_state["commercial_frame"]) == 3
+    assert app.session_state["commercial_demo_draft"]
+    assert save_calls == [] and documents[a] == ([], 3)
+    submit = next(el for el in app.button if el.label == "Zapisz produkty i przelicz")
+    submit.click().run()
+    assert not app.exception and save_calls == [(a, 3)] and documents[a][1] == 4
+    monkeypatch.setattr(st, "user", bob)
+    app.run()
+    assert not app.exception and app.session_state["commercial_frame"].iloc[0]["Товар"] == "Bob saved"
+    assert "commercial_demo_draft" not in app.session_state
