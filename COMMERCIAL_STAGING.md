@@ -83,3 +83,34 @@ Then configure hosted OIDC and manually verify two real client sessions.
 The Stage 3 dummy tenant contexts do not substitute for two real logged-in
 accounts. Do not publish, invite customers or activate billing before the
 acceptance checklist passes.
+
+## Self-service catalog operations — release 40
+
+- A newly logged-in seller starts with an empty private catalog. They can try
+  three clearly labeled synthetic example products without any database write
+  until they explicitly save. These are not verified Allegro prices.
+- The **Kopia, odświeżenie i czyszczenie katalogu** section downloads the current
+  normalized catalog as a versioned JSON file. It preserves product order and
+  text SKU values and contains neither account identifiers nor login credentials.
+  It does not contain unsubmitted editor changes, session settings, or provider
+  identity data. This is a user-controlled, unencrypted catalog backup; it
+  does not replace operational PostgreSQL backups or a restore drill.
+- Restore using the import section, choosing **Zastąp katalog** with confirmation
+  when appropriate, then save. Import preview never writes to the database.
+- **Pobierz najnowszy katalog z konta** explicitly discards unsaved changes and
+  reloads the current verified account, clearing old forms and upload previews.
+- **Wyczyść katalog** needs explicit confirmation and the exact saved revision.
+  It updates only the current tenant's document to an empty JSON array and
+  increments the revision. The empty row is retained so a stale writer cannot
+  reuse an old revision and resurrect deleted product data. Conflicts do not
+  automatically overwrite or retry. This does **not** delete the login identity,
+  historical backups, or copies already downloaded by the seller, and is not
+  a complete account deletion or data-erasure workflow.
+- Accept in staging with two real identities: import/backup/restore for A, check
+  B never sees A's data, clear A, attempt save from a stale A tab, confirm B
+  remains unchanged, and restore A's backup deliberately.
+
+Provider sign-up, account recovery and full account deletion, operational backup
+retention/restore, live hosted OIDC, and paid subscription acceptance remain
+deployment gates. No new SQL migration, live Neon modification or paid service
+is required for this code release.
