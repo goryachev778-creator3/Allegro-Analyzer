@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+import re
 
 from analyzer import INPUTS, NUMERIC
 
@@ -69,40 +70,117 @@ def commercial_database_url() -> str:
     return value
 
 
-def _open_connection():
-    import psycopg
+EXPECTED_DATABASE = "allegro_saas"
+EXPECTED_ROLE = "allegro_saas_app"
+NEON_HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+\.neon\.tech\Z")
+# Existing PostgreSQL 16/18 catalog deparsers render the migration expression
+# with text casts and surrounding parentheses. Accept only the exact policy.
+TENANT_EXPRESSIONS = frozenset({
+    "(tenant_key = NULLIF(current_setting('app.commercial_tenant'::text, true), ''::text))",
+    "tenant_key = NULLIF(current_setting('app.commercial_tenant', true), '')",
+    "(tenant_key = NULLIF(current_setting('app.commercial_tenant', true), ''))",
+    "tenant_key = NULLIF(current_setting('app.commercial_tenant'::text, true), ''::text)",
+})
+
+
+def expected_commercial_host():
+    value = os.getenv("COMMERCIAL_EXPECTED_HOST")
+    if not value:
+        try:
+            import streamlit as st
+            value = st.secrets.get("COMMERCIAL_EXPECTED_HOST")
+        except (FileNotFoundError, KeyError, ImportError):
+            value = None
+    if not isinstance(value, str) or not NEON_HOST.fullmatch(value):
+        raise CommercialStorageError("Nie skonfigurowano zatwierdzonego hosta bazy komercyjnej.")
+    return value
+
+
+def deployment_connection_settings(dsn, expected_host):
+    """Fail closed before sending credentials or connecting to any host."""
     from psycopg.conninfo import conninfo_to_dict
     try:
-        settings = conninfo_to_dict(commercial_database_url())
-        if settings.get("sslmode") in ("disable", "allow", "prefer"):
-            raise CommercialStorageError("Небезопасное подключение запрещено.")
-        settings.setdefault("sslmode", "verify-full")
-        if settings["sslmode"] not in ("require", "verify-ca", "verify-full"):
-            raise CommercialStorageError("Для подключения требуется TLS.")
-        return psycopg.connect(**settings, connect_timeout=8)
+        # Reject inherited libpq settings rather than allow them to override
+        # routing, role, TLS or authentication. CI uses explicit local fixtures.
+        if any(name.startswith("PG") for name in os.environ):
+            raise CommercialStorageError("Usuń dodatkowe zmienne PG* z konfiguracji wdrożenia.")
+        settings = conninfo_to_dict(dsn)
+        allowed = {"host", "port", "dbname", "user", "password",
+                   "sslmode", "sslrootcert", "channel_binding"}
+        if (not isinstance(expected_host, str) or not NEON_HOST.fullmatch(expected_host)
+                or set(settings) - allowed
+                or settings.get("host") != expected_host
+                or settings.get("port", "5432") != "5432"
+                or settings.get("dbname") != EXPECTED_DATABASE
+                or settings.get("user") != EXPECTED_ROLE
+                or not settings.get("password")):
+            raise CommercialStorageError("Nieprawidłowy cel połączenia z bazą komercyjną.")
+        if settings.get("sslmode") != "verify-full" or settings.get("channel_binding") != "require":
+            raise CommercialStorageError("Wymagane są verify-full i channel_binding=require.")
+        # libpq system trust uses the platform public CA store. An explicit
+        # root file can be configured when a trusted deployment requires it.
+        settings.setdefault("sslrootcert", "system")
+        return dict(settings, connect_timeout=8)
     except CommercialStorageError:
         raise
     except Exception:
-        raise CommercialStorageError("Не удалось подключиться к коммерческой базе.") from None
+        raise CommercialStorageError("Nieprawidłowa konfiguracja bazy komercyjnej.") from None
+
+
+def _open_connection():
+    import psycopg
+    try:
+        settings = deployment_connection_settings(commercial_database_url(), expected_commercial_host())
+        return psycopg.connect(**settings)
+    except CommercialStorageError:
+        raise
+    except Exception:
+        raise CommercialStorageError("Nie udało się połączyć z bazą komercyjną.") from None
+
+
+def verify_runtime_permissions(db):
+    """Fail closed before ANY tenant read/write, in the same transaction."""
+    row = db.execute(
+        """SELECT r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb,
+                  r.rolreplication, r.rolcanlogin,
+                  (SELECT count(*) FROM pg_auth_members m WHERE m.member=r.oid),
+                  t.relrowsecurity, t.relforcerowsecurity, t.relowner = r.oid,
+                  has_schema_privilege(current_user, 'public', 'USAGE'),
+                  has_schema_privilege(current_user, 'public', 'CREATE'),
+                  has_table_privilege(r.oid,t.oid,'SELECT'),
+                  has_table_privilege(r.oid,t.oid,'INSERT'),
+                  has_table_privilege(r.oid,t.oid,'UPDATE'),
+                  has_table_privilege(r.oid,t.oid,'DELETE'),
+                  has_table_privilege(r.oid,t.oid,'TRUNCATE'),
+                  has_table_privilege(r.oid,t.oid,'TRIGGER'),
+                  has_table_privilege(r.oid,t.oid,'REFERENCES')
+           FROM pg_roles r
+           JOIN pg_class t ON t.oid=to_regclass('public.commercial_customer_documents')
+           WHERE r.rolname=current_user"""
+    ).fetchone()
+    if row != (False, False, False, False, False, True, 0,
+               True, True, False, True, False,
+               True, True, True, True, False, False, False):
+        raise CommercialStorageError("Niepotwierdzone uprawnienia roli lub RLS. Dostęp wstrzymany.")
+    policies = db.execute(
+        """SELECT policyname, permissive, cmd, roles::text[], qual, with_check
+           FROM pg_policies
+           WHERE schemaname='public' AND tablename='commercial_customer_documents'"""
+    ).fetchall()
+    if len(policies) != 1:
+        raise CommercialStorageError("Niepotwierdzona polityka izolacji. Dostęp wstrzymany.")
+    name, permissive, command, roles, predicate, check = policies[0]
+    if ((name, permissive, command, list(roles or ()))
+            != ("commercial_documents_tenant_policy", "PERMISSIVE", "ALL", ["public"])
+            or predicate not in TENANT_EXPRESSIONS or check not in TENANT_EXPRESSIONS):
+        raise CommercialStorageError("Niepotwierdzona polityka izolacji. Dostęp wstrzymany.")
 
 
 def _scoped(db, tenant_key):
     """Must run inside the SAME transaction as subsequent SQL."""
     if len(tenant_key) != 64 or any(c not in "0123456789abcdef" for c in tenant_key):
-        raise CommercialStorageError("Недействительный идентификатор клиента.")
-    # Owners with BYPASSRLS must NEVER be used in a customer app.
-    role = db.execute(
-        "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
-    ).fetchone()
-    if not role or role[0] or role[1]:
-        raise CommercialStorageError("Роль базы не имеет нужной изоляции.")
-    # The table must have forced RLS: fail closed if migration was not applied.
-    policy = db.execute(
-        """SELECT relrowsecurity, relforcerowsecurity
-           FROM pg_class WHERE oid = to_regclass('public.commercial_customer_documents')"""
-    ).fetchone()
-    if not policy or not all(policy):
-        raise CommercialStorageError("Защита таблицы клиентов не настроена.")
+        raise CommercialStorageError("Nieprawidłowy identyfikator klienta.")
+    verify_runtime_permissions(db)
     db.execute("SELECT set_config('app.commercial_tenant', %s, true)", (tenant_key,))
 
 
