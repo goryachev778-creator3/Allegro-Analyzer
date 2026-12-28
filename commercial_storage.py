@@ -270,3 +270,33 @@ def save_document(tenant_key: str, rows: list[dict], expected_revision):
         raise CommercialStorageError("Недопустимые значения таблицы.") from None
     except Exception:
         raise CommercialStorageError("Не удалось сохранить данные клиента.") from None
+
+
+def clear_document(tenant_key: str, expected_revision: int) -> int:
+    """Empty only the current customer's catalog, preserving its revision chain.
+
+    Keep an empty document rather than deleting the row: a later first save must
+    not reuse revision 1 and accidentally accept a stale pre-clear writer.
+    This does not delete the OIDC account or historic database backups.
+    """
+    if type(expected_revision) is not int or expected_revision < 1:
+        raise CommercialStorageError("Nieprawidłowa wersja katalogu.")
+    try:
+        with _open_connection() as db:
+            _scoped(db, tenant_key)
+            result = db.execute(
+                """UPDATE public.commercial_customer_documents
+                   SET payload = '[]'::jsonb, revision = revision + 1,
+                       updated_at = now()
+                   WHERE tenant_key = %s AND document_key = %s
+                     AND revision = %s
+                   RETURNING revision""",
+                (tenant_key, DOC_KEY, expected_revision),
+            ).fetchone()
+            if result is None:
+                raise CommercialStorageError("Katalog został zmieniony w innej sesji.")
+            return result[0]
+    except CommercialStorageError:
+        raise
+    except Exception:
+        raise CommercialStorageError("Nie udało się wyczyścić katalogu.") from None
