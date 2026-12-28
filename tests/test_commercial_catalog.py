@@ -200,6 +200,7 @@ def test_portable_backup_roundtrip_preserves_order_values_and_text():
     "version", "boolean_version", "format", "extra_root", "extra_product", "missing_product_field",
     "boolean_number", "string_number", "negative", "huge_int", "infinity", "nested_name",
     "numeric_sku", "empty_products", "duplicate_key", "too_many_products", "malformed",
+    "surrogate", "noncharacter",
 ])
 def test_bad_backup_rejected(kind):
     import json
@@ -232,6 +233,10 @@ def test_bad_backup_rejected(kind):
         item["product_name"] = {"x": "y"}
     elif kind == "numeric_sku":
         item["sku"] = 1
+    elif kind == "surrogate":
+        item["product_name"] = "\ud800"
+    elif kind == "noncharacter":
+        item["product_name"] = "\ufffe"
     elif kind == "empty_products":
         payload["products"] = []
     elif kind == "too_many_products":
