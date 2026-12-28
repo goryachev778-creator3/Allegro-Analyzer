@@ -106,7 +106,12 @@ def _text(value, label, row, max_len, *, required=False):
             raise CatalogError(f"Wiersz {row}: nieprawidłowe pole {label}.")
         value = str(value)
     value = value.strip()
-    if (required and not value) or len(value) > max_len or any(ord(c) < 32 for c in value):
+    # JSON escape sequences may contain unpaired surrogates or noncharacters
+    # that cannot safely be written to UTF-8/PostgreSQL or Excel XML.
+    def invalid_char(c):
+        n = ord(c)
+        return n < 32 or 0xD800 <= n <= 0xDFFF or 0xFDD0 <= n <= 0xFDEF or n & 0xFFFF in (0xFFFE, 0xFFFF)
+    if (required and not value) or len(value) > max_len or any(invalid_char(c) for c in value):
         raise CatalogError(f"Wiersz {row}: nieprawidłowe pole {label}.")
     return value
 
