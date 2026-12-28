@@ -160,5 +160,27 @@ def test_session_reset_clears_previous_upload_editor_and_data():
     exec(compile(ast.Module(body=[fn], type_ignores=[]), '<session-test>', 'exec'), namespace)
     namespace['clear_commercial_session']()
     assert state == {'unrelated': 'keep'}
-    assert 'key=f"commercial_upload_{tenant_key}"' in source
-    assert 'key=f"commercial_editor_{tenant_key}_{editor_epoch}"' in source
+    assert 'key=f"commercial_upload_{widget_scope}"' in source
+    assert 'key=f"commercial_editor_{widget_scope}_{editor_epoch}"' in source
+
+
+@pytest.mark.parametrize("revision", [None, 0, -1, True, 1.0, "1"])
+def test_clear_rejects_bad_revision_before_connect(monkeypatch, revision):
+    monkeypatch.setattr(store, "_open_connection", lambda: pytest.fail("database must not connect"))
+    with pytest.raises(store.CommercialStorageError):
+        store.clear_document("a" * 64, revision)
+
+
+def test_clear_uses_same_transaction_tenant_and_revision(monkeypatch):
+    db = FakeDB()
+    monkeypatch.setattr(store, "_open_connection", lambda: db)
+    key = "a" * 64
+    store.clear_document(key, 9)
+    queries = [q for q, _ in db.statements]
+    assert queries.index(next(q for q in queries if "set_config(" in q)) < len(queries) - 1
+    sql, args = db.statements[-1]
+    assert "UPDATE public.commercial_customer_documents" in sql
+    assert "payload = '[]'::jsonb" in sql and "revision = revision + 1" in sql
+    assert "WHERE tenant_key = %s" in sql and "AND revision = %s" in sql
+    assert args == (key, store.DOC_KEY, 9)
+    assert db.saved

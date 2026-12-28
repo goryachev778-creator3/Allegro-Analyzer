@@ -26,6 +26,15 @@ MAX_ROWS = 5000
 MAX_COLUMNS = 32
 MAX_XLSX_EXPANDED = 32 * 1024 * 1024
 MAX_XLSX_MEMBERS = 500
+BACKUP_FORMAT = "allegro-analyzer-catalog"
+BACKUP_VERSION = 1
+# Portable stable fields, deliberately independent of Russian storage keys
+# and Polish display labels; no account identifier or credentials in a backup.
+BACKUP_FIELDS = dict(zip(INPUTS, (
+    "product_name", "sku", "purchase_pln", "shipping_pln", "customs_percent",
+    "clearance_pln", "additional_costs_pln", "nonrecoverable_vat_pln",
+    "sale_price_pln", "commission_percent", "fixed_fee_pln",
+)))
 
 LABELS = dict(zip(INPUTS, [
     "Nazwa produktu", "SKU", "Zakup (PLN)", "Transport (PLN)",
@@ -97,7 +106,12 @@ def _text(value, label, row, max_len, *, required=False):
             raise CatalogError(f"Wiersz {row}: nieprawidłowe pole {label}.")
         value = str(value)
     value = value.strip()
-    if (required and not value) or len(value) > max_len or any(ord(c) < 32 for c in value):
+    # JSON escape sequences may contain unpaired surrogates or noncharacters
+    # that cannot safely be written to UTF-8/PostgreSQL or Excel XML.
+    def invalid_char(c):
+        n = ord(c)
+        return n < 32 or 0xD800 <= n <= 0xDFFF or 0xFDD0 <= n <= 0xFDEF or n & 0xFFFF in (0xFFFE, 0xFFFF)
+    if (required and not value) or len(value) > max_len or any(invalid_char(c) for c in value):
         raise CatalogError(f"Wiersz {row}: nieprawidłowe pole {label}.")
     return value
 
@@ -292,6 +306,76 @@ def _read_xlsx(data):
             workbook.close()
 
 
+def demo_catalog():
+    """Clearly labeled, synthetic examples; no real listing or customer data."""
+    return validate_catalog(pd.DataFrame([
+        {"Товар": "PRZYKŁAD – organizer", "SKU": "DEMO-001", "Закупка PLN": 18,
+         "Доставка PLN": 4, "Цена Allegro PLN": 49, "Комиссия %": 11},
+        {"Товар": "PRZYKŁAD – uchwyt", "SKU": "DEMO-002", "Закупка PLN": 26,
+         "Доставка PLN": 5, "Цена Allegro PLN": 32, "Комиссия %": 10},
+        {"Товар": "PRZYKŁAD – akcesorium", "SKU": "DEMO-003", "Закупка PLN": 12,
+         "Доставка PLN": 3, "Цена Allegro PLN": 0, "Комиссия %": 10},
+    ]))
+
+
+def export_catalog_backup(frame):
+    """Versioned lossless backup of normalized INPUTS in their original order."""
+    checked = validate_catalog(frame)
+    payload = {
+        "format": BACKUP_FORMAT,
+        "version": BACKUP_VERSION,
+        "products": checked.rename(columns=BACKUP_FIELDS).to_dict(orient="records"),
+    }
+    data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    if len(data) > MAX_BYTES:
+        raise CatalogError("Kopia katalogu przekracza dozwolony rozmiar.")
+    return data
+
+
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise CatalogError("Kopia zawiera powtarzające się pola.")
+        result[key] = value
+    return result
+
+
+def _invalid_json_constant(_):
+    raise CatalogError("Kopia zawiera nieprawidłową liczbę.")
+
+
+def _read_backup_json(data):
+    try:
+        payload = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique_json_object,
+                             parse_constant=_invalid_json_constant)
+    except CatalogError:
+        raise
+    except (UnicodeError, ValueError, RecursionError):
+        raise CatalogError("Nie można odczytać kopii JSON.") from None
+    if (not isinstance(payload, dict) or set(payload) != {"format", "version", "products"}
+            or payload["format"] != BACKUP_FORMAT or type(payload["version"]) is not int
+            or payload["version"] != BACKUP_VERSION):
+        raise CatalogError("Nieobsługiwany format lub wersja kopii katalogu.")
+    records = payload["products"]
+    if not isinstance(records, list) or not 1 <= len(records) <= MAX_ROWS:
+        raise CatalogError("Nieprawidłowa liczba produktów w kopii katalogu.")
+    expected = set(BACKUP_FIELDS.values())
+    clean = []
+    for record in records:
+        if not isinstance(record, dict) or set(record) != expected:
+            raise CatalogError("Kopia zawiera nieprawidłowe pola produktu.")
+        if not all(isinstance(record[BACKUP_FIELDS[key]], str) for key in INPUTS[:2]):
+            raise CatalogError("Nazwa i SKU w kopii muszą być tekstem.")
+        for key in NUMERIC:
+            value = record[BACKUP_FIELDS[key]]
+            limit = 100 if key in ("Пошлина %", "Комиссия %") else 1_000_000_000
+            if type(value) not in (int, float) or not 0 <= value <= limit:
+                raise CatalogError("Nieprawidłowa kwota lub procent w kopii.")
+        clean.append({key: record[field] for key, field in BACKUP_FIELDS.items()})
+    return validate_catalog(pd.DataFrame(clean, columns=INPUTS))
+
+
 def import_catalog(data, filename):
     if not isinstance(data, bytes) or not 0 < len(data) <= MAX_BYTES:
         raise CatalogError("Wybierz plik o rozmiarze do 5 MB.")
@@ -301,7 +385,9 @@ def import_catalog(data, filename):
         return _read_csv(data)
     if filename.lower().endswith(".xlsx"):
         return _read_xlsx(data)
-    raise CatalogError("Obsługiwane formaty: CSV i XLSX.")
+    if filename.lower().endswith(".json"):
+        return _read_backup_json(data)
+    raise CatalogError("Obsługiwane formaty: CSV, XLSX i kopia JSON.")
 
 
 def merge_catalog(current, incoming, *, replace=False):

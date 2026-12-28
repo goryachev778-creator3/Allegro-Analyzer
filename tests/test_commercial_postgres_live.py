@@ -137,3 +137,26 @@ def test_runtime_rejects_weakened_policy_in_disposable_transaction(ci_postgres):
                 store._scoped(db, "a" * 64)
         finally:
             db.rollback()
+
+
+def test_clear_catalog_preserves_revision_and_other_tenant(app_storage):
+    """Real disposable PostgreSQL proves a stale tab cannot resurrect cleared data."""
+    a = store.tenant_from_claims({"iss": "https://id.example", "sub": "clear-alice"})
+    b = store.tenant_from_claims({"iss": "https://id.example", "sub": "clear-bob"})
+    assert store.save_document(a, [{"Товар": "A1"}], None) == 1
+    assert store.save_document(b, [{"Товар": "B1"}], None) == 1
+    assert store.save_document(a, [{"Товар": "A2"}], 1) == 2
+    with pytest.raises(store.CommercialStorageError):
+        store.clear_document(a, 1)
+    assert store.load_document(a) == ([{"Товар": "A2"}], 2)
+    assert store.clear_document(a, 2) == 3
+    assert store.load_document(a) == ([], 3)
+    assert store.load_document(b) == ([{"Товар": "B1"}], 1)
+    for stale in (None, 1, 2):
+        with pytest.raises(store.CommercialStorageError):
+            store.save_document(a, [{"Товар": "STALE"}], stale)
+    assert store.save_document(a, [{"Товар": "NEW"}], 3) == 4
+    with pytest.raises(store.CommercialStorageError):
+        store.clear_document(a, 2)
+    assert store.load_document(a) == ([{"Товар": "NEW"}], 4)
+    assert store.load_document(b) == ([{"Товар": "B1"}], 1)
